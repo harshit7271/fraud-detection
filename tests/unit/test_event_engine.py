@@ -8,6 +8,7 @@ from app.schemas.vision import (
     Point,
 )
 from app.services.event_engine import TemporalEventEngine
+from app.vision.pose import AttentionStatus, HeadPoseResult
 from app.vision.quality import ImageQualityAssessment
 from app.vision.tracker import TrackedFace
 
@@ -221,3 +222,79 @@ def test_poor_quality_multi_face_evaluates_multiple_faces(poor_quality: ImageQua
     # Frame 2: 2 faces at t=3500 (duration 2500ms >= 2000ms)
     events = engine.process_observation(3500, faces, poor_quality)
     assert any(e.event_type == FraudEventType.MULTIPLE_FACES for e in events)
+
+
+@pytest.mark.unit
+def test_gaze_aversion_debouncing(acceptable_quality: ImageQualityAssessment) -> None:
+    engine = TemporalEventEngine(
+        session_id="sess_123",
+        tenant_id="tenant_abc",
+        gaze_aversion_debounce_ms=3500,
+    )
+    face = [make_tracked_face(1, status=IdentityStatus.MATCH)]
+    away_pose = HeadPoseResult(
+        yaw_deg=32.0,
+        pitch_deg=-4.0,
+        roll_deg=0.0,
+        attention_status=AttentionStatus.LOOKING_RIGHT,
+        is_looking_away=True,
+        deviation_score=0.75,
+    )
+
+    # Brief glance (1500ms < 3500ms) -> suppressed
+    assert engine.process_observation(1000, face, acceptable_quality, head_pose=away_pose) == []
+    assert engine.process_observation(2500, face, acceptable_quality, head_pose=away_pose) == []
+
+    # Sustained off-screen gaze (3800ms >= 3500ms) -> GAZE_AVERSION confirmed
+    events = engine.process_observation(4800, face, acceptable_quality, head_pose=away_pose)
+    assert len(events) == 1
+    assert events[0].event_type == FraudEventType.GAZE_AVERSION
+    assert events[0].evidence_metadata["attention_status"] == "LOOKING_RIGHT"
+
+
+@pytest.mark.unit
+def test_sustained_face_occlusion_event() -> None:
+    occluded_quality = ImageQualityAssessment(
+        blur_score=120.0,
+        is_blurry=False,
+        brightness_score=120.0,
+        is_underexposed=False,
+        is_overexposed=False,
+        contrast_score=45.0,
+        is_low_contrast=False,
+        face_size_ratio=0.08,
+        is_face_too_small=False,
+        is_occluded=True,
+        is_acceptable=False,
+        quality_issues=["Mouth occluded or covered by hands/objects"],
+    )
+    engine = TemporalEventEngine(
+        session_id="sess_123",
+        tenant_id="tenant_abc",
+        face_occlusion_debounce_ms=2000,
+    )
+    face = [make_tracked_face(1, status=IdentityStatus.MISMATCH)]
+
+    ev1 = engine.process_observation(1000, face, occluded_quality, primary_identity_status=IdentityStatus.MISMATCH)
+    assert [e.event_type for e in ev1] == [FraudEventType.LOW_IMAGE_QUALITY]
+
+    ev2 = engine.process_observation(3200, face, occluded_quality, primary_identity_status=IdentityStatus.MISMATCH)
+    event_types = [e.event_type for e in ev2]
+    assert FraudEventType.FACE_OCCLUSION in event_types
+    assert FraudEventType.IDENTITY_MISMATCH not in event_types
+
+
+@pytest.mark.unit
+def test_frozen_feed_tampering_debouncing(acceptable_quality: ImageQualityAssessment) -> None:
+    engine = TemporalEventEngine(
+        session_id="sess_123",
+        tenant_id="tenant_abc",
+        feed_frozen_debounce_ms=4500,
+    )
+    face = [make_tracked_face(1, status=IdentityStatus.MATCH)]
+
+    assert engine.process_observation(1000, face, acceptable_quality, is_feed_frozen=True, frame_diff_score=0.0) == []
+    assert engine.process_observation(3500, face, acceptable_quality, is_feed_frozen=True, frame_diff_score=0.0) == []
+    events = engine.process_observation(5800, face, acceptable_quality, is_feed_frozen=True, frame_diff_score=0.01)
+    assert len(events) == 1
+    assert events[0].event_type == FraudEventType.VIDEO_FEED_INTERRUPTED

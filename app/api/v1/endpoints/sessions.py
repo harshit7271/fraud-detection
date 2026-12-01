@@ -83,7 +83,10 @@ async def validate_selfie(
         return {
             "valid": False,
             "faces_detected": detection.count,
-            "error": f"Multiple faces ({detection.count}) detected. Exactly 1 face is required.",
+            "quality_issues": [
+                f"Multiple faces ({detection.count}) detected in frame (including background people)."
+            ],
+            "error": f"Multiple faces ({detection.count}) detected (including background people). Ensure you are completely alone in frame.",
         }
 
     primary_face = detection.faces[0]
@@ -163,6 +166,23 @@ def list_sessions(
     Returns all registered interview sessions for the authenticated tenant.
     """
     return service.list_sessions(tenant_id=tenant.tenant_id)
+
+
+@router.post(
+    "/{session_id}/complete",
+    response_model=FraudReportResponse,
+    summary="Conclude Interview Session & Finalize Fraud Report",
+)
+def complete_session(
+    session_id: str,
+    tenant: Annotated[TenantContext, Depends(get_current_tenant)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+) -> FraudReportResponse:
+    """
+    Transitions an interview session to COMPLETED status and returns the finalized
+    consolidated forensic fraud report.
+    """
+    return service.complete_session(session_id=session_id, tenant_id=tenant.tenant_id)
 
 
 @router.get(

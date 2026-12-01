@@ -2,11 +2,13 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.config import get_settings
 from app.core.exceptions import (
@@ -23,15 +25,17 @@ from app.schemas.session import (
     SessionDetailResponse,
     SessionRegisterResponse,
 )
-from app.schemas.vision import BoundingBox, FaceEmbedding
+from app.schemas.vision import BoundingBox, FaceDetection, FaceEmbedding
 from app.services.event_engine import TemporalEventEngine
 from app.services.scoring import RiskScoringEngine, TenantScoringPolicy
-from app.services.tenant_service import get_tenant_service
+from app.services.tenant_service import TenantProfile, get_tenant_service
 from app.vision.detector import FaceDetector
 from app.vision.quality import ImageQualityAssessment, QualityAssessor
 from app.vision.recognizer import FaceRecognizer
 from app.vision.tracker import FaceTracker
 from app.vision.utils import decode_image_bytes
+
+MAX_TELEMETRY_POINTS = 500
 
 
 @dataclass
@@ -50,13 +54,71 @@ class SessionData:
     confirmed_events: list[FraudEvent] = field(default_factory=list)
     status: str = "INITIALIZED"
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    face_history: list[FaceDetection] = field(default_factory=list)
+    last_frame_thumb: Any = None
+    telemetry_timestamps_ms: list[int] = field(default_factory=list)
+    similarity_history: list[float] = field(default_factory=list)
+    risk_history: list[float] = field(default_factory=list)
+    latest_quality: ImageQualityAssessment | None = None
 
     @property
     def latest_risk(self) -> RiskAssessment:
         return self.scoring_engine.calculate_risk(self.confirmed_events)
 
+    def record_telemetry_point(
+        self,
+        timestamp_ms: int,
+        similarity_score: float | None,
+        risk_score: float,
+        quality: ImageQualityAssessment,
+    ) -> None:
+        self.telemetry_timestamps_ms.append(timestamp_ms)
+        if similarity_score is not None:
+            self.similarity_history.append(round(float(similarity_score), 4))
+        elif self.similarity_history:
+            self.similarity_history.append(self.similarity_history[-1])
+        else:
+            self.similarity_history.append(0.0)
+        self.risk_history.append(round(float(risk_score), 1))
+        self.latest_quality = quality
+
+        if len(self.telemetry_timestamps_ms) > MAX_TELEMETRY_POINTS:
+            self.telemetry_timestamps_ms = self.telemetry_timestamps_ms[-MAX_TELEMETRY_POINTS:]
+            self.similarity_history = self.similarity_history[-MAX_TELEMETRY_POINTS:]
+            self.risk_history = self.risk_history[-MAX_TELEMETRY_POINTS:]
+
 
 logger = logging.getLogger(__name__)
+
+
+def _build_tenant_runtime_policy(profile: TenantProfile | None) -> tuple[int, int, TenantScoringPolicy]:
+    """Resolves debounce settings and scoring policy from a tenant profile."""
+    if not profile:
+        return 3000, 2000, TenantScoringPolicy()
+
+    weights_dict = {
+        FraudEventType.FACE_ABSENT: profile.event_weights.face_absent,
+        FraudEventType.MULTIPLE_FACES: profile.event_weights.multiple_faces,
+        FraudEventType.IDENTITY_MISMATCH: profile.event_weights.identity_mismatch,
+        FraudEventType.PRESENTATION_ATTACK_SUSPECTED: profile.event_weights.suspicious_liveness,
+        FraudEventType.GAZE_AVERSION: profile.event_weights.gaze_aversion,
+        FraudEventType.FACE_OCCLUSION: profile.event_weights.face_occlusion,
+        FraudEventType.VIDEO_FEED_INTERRUPTED: profile.event_weights.video_feed_interrupted,
+    }
+    crit_band = profile.risk_bands.get("CRITICAL")
+    high_band = profile.risk_bands.get("HIGH")
+    med_band = profile.risk_bands.get("MEDIUM")
+    scoring_policy = TenantScoringPolicy(
+        event_weights=weights_dict,
+        critical_threshold=crit_band.min_score if crit_band else 75.0,
+        high_threshold=high_band.min_score if high_band else 50.0,
+        medium_threshold=med_band.min_score if med_band else 25.0,
+    )
+    return (
+        profile.face_absence_debounce_ms,
+        profile.multiple_faces_debounce_ms,
+        scoring_policy,
+    )
 
 
 class SessionService:
@@ -85,7 +147,7 @@ class SessionService:
         if storage_path is not None:
             self.storage_path = storage_path
         elif is_test_env:
-            self.storage_path = settings.PROJECT_ROOT / "data" / "test_sessions_store.json"
+            self.storage_path = Path(tempfile.gettempdir()) / "faceguard_test_sessions_store.json"
         else:
             self.storage_path = settings.PROJECT_ROOT / "data" / "sessions_store.json"
 
@@ -116,6 +178,10 @@ class SessionService:
                     "reference_embedding": s.reference_embedding.model_dump(mode="json"),
                     "reference_quality": s.reference_quality.model_dump(mode="json"),
                     "confirmed_events": [e.model_dump(mode="json") for e in s.confirmed_events],
+                    "telemetry_timestamps_ms": s.telemetry_timestamps_ms,
+                    "similarity_history": s.similarity_history,
+                    "risk_history": s.risk_history,
+                    "latest_quality": s.latest_quality.model_dump(mode="json") if s.latest_quality else None,
                 }
             temp_path = self.storage_path.with_suffix(".tmp")
             with open(temp_path, "w", encoding="utf-8") as f:
@@ -136,28 +202,7 @@ class SessionService:
                 raw_tenant_id = item["tenant_id"]
                 profile = ts.get_tenant_by_id_or_slug(raw_tenant_id)
                 tenant_id = profile.slug if profile else raw_tenant_id
-                if profile:
-                    face_absence_debounce = profile.face_absence_debounce_ms
-                    multiple_faces_debounce = profile.multiple_faces_debounce_ms
-                    weights_dict = {
-                        FraudEventType.FACE_ABSENT: profile.event_weights.face_absent,
-                        FraudEventType.MULTIPLE_FACES: profile.event_weights.multiple_faces,
-                        FraudEventType.IDENTITY_MISMATCH: profile.event_weights.identity_mismatch,
-                        FraudEventType.PRESENTATION_ATTACK_SUSPECTED: profile.event_weights.suspicious_liveness,
-                    }
-                    crit_band = profile.risk_bands.get("CRITICAL")
-                    high_band = profile.risk_bands.get("HIGH")
-                    med_band = profile.risk_bands.get("MEDIUM")
-                    scoring_policy = TenantScoringPolicy(
-                        event_weights=weights_dict,
-                        critical_threshold=crit_band.min_score if crit_band else 75.0,
-                        high_threshold=high_band.min_score if high_band else 50.0,
-                        medium_threshold=med_band.min_score if med_band else 25.0,
-                    )
-                else:
-                    face_absence_debounce = 3000
-                    multiple_faces_debounce = 2000
-                    scoring_policy = TenantScoringPolicy()
+                face_absence_debounce, multiple_faces_debounce, scoring_policy = _build_tenant_runtime_policy(profile)
 
                 scoring_engine = RiskScoringEngine(policy=scoring_policy)
                 raw_events = item.get("confirmed_events", [])
@@ -166,6 +211,9 @@ class SessionService:
                     e_prof = ts.get_tenant_by_id_or_slug(e_tid)
                     e["tenant_id"] = e_prof.slug if e_prof else tenant_id
                 confirmed_events = [FraudEvent(**e) for e in raw_events]
+
+                latest_q_raw = item.get("latest_quality")
+                latest_q = ImageQualityAssessment(**latest_q_raw) if latest_q_raw else None
 
                 self._sessions[sid] = SessionData(
                     session_id=item["session_id"],
@@ -187,12 +235,16 @@ class SessionService:
                     confirmed_events=confirmed_events,
                     status=item.get("status", "ACTIVE"),
                     created_at=datetime.fromisoformat(item["created_at"]),
+                    telemetry_timestamps_ms=list(item.get("telemetry_timestamps_ms", [])),
+                    similarity_history=list(item.get("similarity_history", [])),
+                    risk_history=list(item.get("risk_history", [])),
+                    latest_quality=latest_q,
                 )
         except Exception as e:
             logger.warning(f"Failed to load sessions from disk: {e}")
 
     def save_session_state(self, session_id: str) -> None:
-        """Persists updated state (fraud events, risk scores) of a session."""
+        """Persists updated state (fraud events, telemetry, risk scores) of a session."""
         with self._lock:
             if session_id in self._sessions:
                 self._save_to_disk()
@@ -218,13 +270,14 @@ class SessionService:
         # 1. Decode image payload safely
         image = decode_image_bytes(selfie_bytes)
 
-        # 2. Run Face Detection
+        # 2. Run Strict Selfie Face Detection (catches foreground + background people)
         detection_result = self.detector.detect_selfie(image)
         if detection_result.count == 0:
             raise FaceNotFoundError("No face detected in the provided selfie")
         if detection_result.count > 1:
             raise MultipleFacesError(
-                f"Multiple faces ({detection_result.count}) detected in selfie; exactly one face required"
+                f"Multiple faces ({detection_result.count}) detected in selfie (including background people); "
+                "ensure no one else is visible in frame."
             )
 
         primary_face = detection_result.faces[0]
@@ -249,29 +302,7 @@ class SessionService:
         # Retrieve tenant-specific proctoring profile
         tenant_service = get_tenant_service()
         profile = tenant_service.get_tenant_by_id_or_slug(tenant_id)
-
-        if profile:
-            face_absence_debounce = profile.face_absence_debounce_ms
-            multiple_faces_debounce = profile.multiple_faces_debounce_ms
-            weights_dict = {
-                FraudEventType.FACE_ABSENT: profile.event_weights.face_absent,
-                FraudEventType.MULTIPLE_FACES: profile.event_weights.multiple_faces,
-                FraudEventType.IDENTITY_MISMATCH: profile.event_weights.identity_mismatch,
-                FraudEventType.PRESENTATION_ATTACK_SUSPECTED: profile.event_weights.suspicious_liveness,
-            }
-            crit_band = profile.risk_bands.get("CRITICAL")
-            high_band = profile.risk_bands.get("HIGH")
-            med_band = profile.risk_bands.get("MEDIUM")
-            scoring_policy = TenantScoringPolicy(
-                event_weights=weights_dict,
-                critical_threshold=crit_band.min_score if crit_band else 75.0,
-                high_threshold=high_band.min_score if high_band else 50.0,
-                medium_threshold=med_band.min_score if med_band else 25.0,
-            )
-        else:
-            face_absence_debounce = 3000
-            multiple_faces_debounce = 2000
-            scoring_policy = TenantScoringPolicy()
+        face_absence_debounce, multiple_faces_debounce, scoring_policy = _build_tenant_runtime_policy(profile)
 
         session_data = SessionData(
             session_id=session_id,
@@ -291,6 +322,7 @@ class SessionService:
             ),
             scoring_engine=RiskScoringEngine(policy=scoring_policy),
             status="INITIALIZED",
+            latest_quality=quality,
         )
 
         with self._lock:
@@ -334,6 +366,14 @@ class SessionService:
             raise SessionNotFoundError(session_id)
 
         return session
+
+    def complete_session(self, session_id: str, tenant_id: str) -> FraudReportResponse:
+        """Marks an interview session as COMPLETED and returns the finalized fraud report."""
+        session = self.get_session(session_id, tenant_id)
+        with self._lock:
+            session.status = "COMPLETED"
+            self._save_to_disk()
+        return self.get_fraud_report(session_id=session_id, tenant_id=tenant_id)
 
     def get_session_detail(self, session_id: str, tenant_id: str) -> SessionDetailResponse:
         session = self.get_session(session_id, tenant_id)

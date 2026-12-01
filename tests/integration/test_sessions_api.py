@@ -142,6 +142,69 @@ def test_register_session_success_and_detail(client: TestClient, valid_selfie_by
     assert detail_res.status_code == 200
     assert detail_res.json()["session_id"] == session_id
 
-    # Cross-tenant access attempt (Sagility attempts to read Alorica session)
+    # Cross-tenant access attempt (Tenant B attempts to read Tenant A session)
     cross_res = client.get(f"/api/v1/fraud/sessions/{session_id}", headers=ALT_TENANT_HEADER)
     assert cross_res.status_code == 404
+
+
+@pytest.mark.integration
+def test_validate_and_register_rejects_background_person(client: TestClient) -> None:
+    """Selfie pre-validation and registration must both reject a background person."""
+    img = create_synthetic_face(340, 260, width=640, height=480, scale=1.35)
+    bg_face = create_synthetic_face(110, 140, width=640, height=480, scale=0.35)
+    img[40:240, 40:180] = bg_face[40:240, 40:180]
+    selfie_with_bg = encode_image_to_jpeg(img)
+
+    val_res = client.post(
+        "/api/v1/fraud/sessions/validate-selfie",
+        headers=VALID_AUTH_HEADER,
+        files={"selfie_file": ("selfie_bg.jpg", selfie_with_bg, "image/jpeg")},
+    )
+    assert val_res.status_code == 200
+    val_data = val_res.json()
+    assert val_data["valid"] is False
+    assert val_data["faces_detected"] == 2
+    assert "background" in val_data["error"].lower() or "multiple" in val_data["error"].lower()
+
+    reg_res = client.post(
+        "/api/v1/fraud/sessions",
+        headers=VALID_AUTH_HEADER,
+        data={"candidate_id": "cand_bg", "interview_id": "int_bg", "consent": "true"},
+        files={"selfie_file": ("selfie_bg.jpg", selfie_with_bg, "image/jpeg")},
+    )
+    assert reg_res.status_code == 400
+    assert reg_res.json()["error"]["code"] == "MULTIPLE_FACES_DETECTED"
+
+
+@pytest.mark.integration
+def test_session_lifecycle_complete(client: TestClient, valid_selfie_bytes: bytes) -> None:
+    """Sessions transition INITIALIZED -> ACTIVE on analyze -> COMPLETED on /complete."""
+    reg_res = client.post(
+        "/api/v1/fraud/sessions",
+        headers=VALID_AUTH_HEADER,
+        data={"candidate_id": "cand_life", "interview_id": "int_life", "consent": "true"},
+        files={"selfie_file": ("selfie.jpg", valid_selfie_bytes, "image/jpeg")},
+    )
+    assert reg_res.status_code == 201
+    session_id = reg_res.json()["session_id"]
+    assert reg_res.json()["status"] == "INITIALIZED"
+
+    import base64
+    b64_img = base64.b64encode(valid_selfie_bytes).decode("ascii")
+    analyze_res = client.post(
+        f"/api/v1/fraud/sessions/{session_id}/analyze",
+        headers=VALID_AUTH_HEADER,
+        json={
+            "batch_id": "b_life",
+            "frames": [{"frame_id": "f1", "timestamp_ms": 1000, "image_base64": b64_img}],
+        },
+    )
+    assert analyze_res.status_code == 200
+    detail_active = client.get(f"/api/v1/fraud/sessions/{session_id}", headers=VALID_AUTH_HEADER)
+    assert detail_active.json()["status"] == "ACTIVE"
+
+    complete_res = client.post(f"/api/v1/fraud/sessions/{session_id}/complete", headers=VALID_AUTH_HEADER)
+    assert complete_res.status_code == 200
+    report = complete_res.json()
+    assert report["status"] == "COMPLETED"
+    assert report["session_id"] == session_id

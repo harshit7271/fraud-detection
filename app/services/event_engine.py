@@ -1,6 +1,7 @@
 from app.schemas.fraud import FraudEvent, FraudEventType, FraudSeverity
 from app.schemas.vision import IdentityStatus
 from app.vision.liveness import LivenessResult, LivenessStatus
+from app.vision.pose import HeadPoseResult
 from app.vision.quality import ImageQualityAssessment
 from app.vision.tracker import TrackedFace
 
@@ -20,6 +21,9 @@ class TemporalEventEngine:
         multiple_faces_debounce_ms: int = 2000,
         face_absent_debounce_ms: int = 3000,
         identity_mismatch_debounce_ms: int = 1500,
+        gaze_aversion_debounce_ms: int = 3500,
+        face_occlusion_debounce_ms: int = 2000,
+        feed_frozen_debounce_ms: int = 4500,
         cooldown_ms: int = 5000,
     ) -> None:
         self.session_id = session_id
@@ -27,12 +31,19 @@ class TemporalEventEngine:
         self.multiple_faces_debounce_ms = multiple_faces_debounce_ms
         self.face_absent_debounce_ms = face_absent_debounce_ms
         self.identity_mismatch_debounce_ms = identity_mismatch_debounce_ms
+        self.gaze_aversion_debounce_ms = gaze_aversion_debounce_ms
+        self.face_occlusion_debounce_ms = face_occlusion_debounce_ms
+        self.feed_frozen_debounce_ms = feed_frozen_debounce_ms
         self.cooldown_ms = cooldown_ms
 
         # Temporal State Machines
         self._absence_start_ms: int | None = None
         self._multiple_faces_start_ms: int | None = None
         self._mismatch_start_ms: int | None = None
+        self._gaze_away_start_ms: int | None = None
+        self._occlusion_start_ms: int | None = None
+        self._frozen_start_ms: int | None = None
+        self._frozen_frame_count: int = 0
 
         # Cooldown Tracker (last emitted timestamp per event type)
         self._last_emitted_ms: dict[FraudEventType, int] = {}
@@ -43,6 +54,49 @@ class TemporalEventEngine:
             return False
         return (current_time_ms - last_time) < self.cooldown_ms
 
+    def _evaluate_frozen_feed(
+        self,
+        timestamp_ms: int,
+        is_feed_frozen: bool,
+        frame_diff_score: float | None,
+        confirmed_events: list[FraudEvent],
+    ) -> None:
+        if not is_feed_frozen:
+            self._frozen_start_ms = None
+            self._frozen_frame_count = 0
+            return
+
+        if self._frozen_start_ms is None:
+            self._frozen_start_ms = timestamp_ms
+            self._frozen_frame_count = 1
+        else:
+            self._frozen_frame_count += 1
+
+        duration = timestamp_ms - self._frozen_start_ms
+        if (
+            self._frozen_frame_count >= 3
+            and duration >= self.feed_frozen_debounce_ms
+            and not self._is_cooling_down(FraudEventType.VIDEO_FEED_INTERRUPTED, timestamp_ms)
+        ):
+            confirmed_events.append(
+                FraudEvent(
+                    session_id=self.session_id,
+                    tenant_id=self.tenant_id,
+                    event_type=FraudEventType.VIDEO_FEED_INTERRUPTED,
+                    timestamp_ms=timestamp_ms,
+                    duration_ms=duration,
+                    confidence=0.95,
+                    severity=FraudSeverity.HIGH,
+                    evidence_metadata={
+                        "reason": "Frozen or looped virtual camera feed detected (zero pixel entropy across consecutive frames)",
+                        "frozen_duration_ms": duration,
+                        "frozen_frames": self._frozen_frame_count,
+                        "mean_pixel_diff": round(frame_diff_score or 0.0, 4),
+                    },
+                )
+            )
+            self._last_emitted_ms[FraudEventType.VIDEO_FEED_INTERRUPTED] = timestamp_ms
+
     def process_observation(
         self,
         timestamp_ms: int,
@@ -51,6 +105,9 @@ class TemporalEventEngine:
         primary_identity_status: IdentityStatus | None = None,
         identity_similarity_score: float | None = None,
         liveness: LivenessResult | None = None,
+        head_pose: HeadPoseResult | None = None,
+        is_feed_frozen: bool = False,
+        frame_diff_score: float | None = None,
     ) -> list[FraudEvent]:
         """
         Processes a single frame observation and returns any temporally confirmed FraudEvents.
@@ -58,7 +115,10 @@ class TemporalEventEngine:
         confirmed_events: list[FraudEvent] = []
         face_count = len(tracked_faces)
 
-        # 1. Evaluate Image Quality
+        # 0. Evaluate Frozen / Looped Virtual Camera Feed Tampering
+        self._evaluate_frozen_feed(timestamp_ms, is_feed_frozen, frame_diff_score, confirmed_events)
+
+        # 1. Evaluate Image Quality & Sustained Facial Occlusion
         if not quality.is_acceptable:
             if not self._is_cooling_down(FraudEventType.LOW_IMAGE_QUALITY, timestamp_ms):
                 confirmed_events.append(
@@ -80,11 +140,39 @@ class TemporalEventEngine:
                 )
                 self._last_emitted_ms[FraudEventType.LOW_IMAGE_QUALITY] = timestamp_ms
 
+            if quality.is_occluded and face_count == 1:
+                if self._occlusion_start_ms is None:
+                    self._occlusion_start_ms = timestamp_ms
+                occ_duration = timestamp_ms - self._occlusion_start_ms
+                if occ_duration >= self.face_occlusion_debounce_ms:
+                    if not self._is_cooling_down(FraudEventType.FACE_OCCLUSION, timestamp_ms):
+                        confirmed_events.append(
+                            FraudEvent(
+                                session_id=self.session_id,
+                                tenant_id=self.tenant_id,
+                                event_type=FraudEventType.FACE_OCCLUSION,
+                                timestamp_ms=timestamp_ms,
+                                duration_ms=occ_duration,
+                                confidence=0.90,
+                                severity=FraudSeverity.MEDIUM,
+                                evidence_metadata={
+                                    "occlusion_duration_ms": occ_duration,
+                                    "issues": quality.quality_issues,
+                                },
+                            )
+                        )
+                        self._last_emitted_ms[FraudEventType.FACE_OCCLUSION] = timestamp_ms
+            else:
+                self._occlusion_start_ms = None
+
             # Section 5.D: Poor image quality must not become an identity fraud event
-            # Suppress identity mismatch accumulation during poor quality frames
+            # Suppress identity mismatch and gaze aversion accumulation during poor quality frames
             self._mismatch_start_ms = None
+            self._gaze_away_start_ms = None
             if face_count == 1:
                 return confirmed_events
+        else:
+            self._occlusion_start_ms = None
 
         # 2. Evaluate Face Absence / Zero Faces
         if face_count == 0:
@@ -177,7 +265,36 @@ class TemporalEventEngine:
             elif primary_identity_status == IdentityStatus.MATCH:
                 self._mismatch_start_ms = None
 
-        # 5. Evaluate Presentation Attack / Liveness Spoof
+        # 5. Evaluate Sustained Off-Screen Gaze / Head Pose Aversion (AI Interview Copilot Check)
+        if face_count == 1 and head_pose is not None and head_pose.is_looking_away:
+            if self._gaze_away_start_ms is None:
+                self._gaze_away_start_ms = timestamp_ms
+
+            gaze_duration = timestamp_ms - self._gaze_away_start_ms
+            if gaze_duration >= self.gaze_aversion_debounce_ms:
+                if not self._is_cooling_down(FraudEventType.GAZE_AVERSION, timestamp_ms):
+                    confirmed_events.append(
+                        FraudEvent(
+                            session_id=self.session_id,
+                            tenant_id=self.tenant_id,
+                            event_type=FraudEventType.GAZE_AVERSION,
+                            timestamp_ms=timestamp_ms,
+                            duration_ms=gaze_duration,
+                            confidence=min(0.99, 0.70 + head_pose.deviation_score * 0.29),
+                            severity=FraudSeverity.MEDIUM,
+                            evidence_metadata={
+                                "attention_status": head_pose.attention_status.value,
+                                "yaw_deg": head_pose.yaw_deg,
+                                "pitch_deg": head_pose.pitch_deg,
+                                "duration_ms": gaze_duration,
+                            },
+                        )
+                    )
+                    self._last_emitted_ms[FraudEventType.GAZE_AVERSION] = timestamp_ms
+        else:
+            self._gaze_away_start_ms = None
+
+        # 6. Evaluate Presentation Attack / Liveness Spoof
         if liveness and liveness.status == LivenessStatus.SPOOF:
             if not self._is_cooling_down(FraudEventType.PRESENTATION_ATTACK_SUSPECTED, timestamp_ms):
                 confirmed_events.append(

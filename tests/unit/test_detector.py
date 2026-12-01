@@ -159,3 +159,16 @@ def test_detect_from_bytes_and_base64(detector: FaceDetector) -> None:
 
     res_b64 = detector.detect_from_base64(b64_str)
     assert res_b64.count == 1
+
+
+@pytest.mark.unit
+def test_detect_selfie_catches_background_person(detector: FaceDetector) -> None:
+    """Foreground close-up candidate plus a smaller background person must return 2 faces."""
+    img = create_synthetic_face(center_x=340, center_y=260, width=640, height=480, scale=1.35)
+    bg_face = create_synthetic_face(center_x=110, center_y=140, width=640, height=480, scale=0.35)
+    img[40:240, 40:180] = bg_face[40:240, 40:180]
+
+    result = detector.detect_selfie(img)
+    assert result.count == 2
+    assert len(result.faces) == 2
+    assert result.faces[0].bbox.area > result.faces[1].bbox.area * 3

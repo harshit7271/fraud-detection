@@ -8,6 +8,7 @@ from app.schemas.vision import (
     IdentityMatchResult,
 )
 from app.vision.liveness import LivenessResult
+from app.vision.pose import HeadPoseResult
 from app.vision.quality import ImageQualityAssessment
 
 
@@ -51,6 +52,8 @@ class FrameAnalysisResult(BaseModel):
     faces_detected: int
     quality: ImageQualityAssessment
     liveness: LivenessResult | None = None
+    head_pose: HeadPoseResult | None = None
+    is_feed_frozen: bool = False
     detections: list[FrameDetectionDetail]
 
 

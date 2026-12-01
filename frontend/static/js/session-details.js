@@ -140,8 +140,14 @@ async function loadSessionAnalysis(sessionId) {
     setElText('detailTotalEvents', allConfirmedEvents.length);
     const mismatchCount = allConfirmedEvents.filter(e => e.event_type === 'IDENTITY_MISMATCH').length;
     const absenceCount = allConfirmedEvents.filter(e => e.event_type === 'FACE_ABSENT').length;
+    const gazeCount = allConfirmedEvents.filter(e => e.event_type === 'GAZE_AVERSION').length;
+    const tamperCount = allConfirmedEvents.filter(
+      e => e.event_type === 'FACE_OCCLUSION' || e.event_type === 'VIDEO_FEED_INTERRUPTED' || e.event_type === 'PRESENTATION_ATTACK_SUSPECTED'
+    ).length;
     setElText('detailMismatchEvents', mismatchCount);
     setElText('detailAbsenceEvents', absenceCount);
+    setElText('detailGazeEvents', gazeCount);
+    setElText('detailTamperEvents', tamperCount);
 
     // Render Events Ledger
     renderConfirmedEventsLedger(allConfirmedEvents);

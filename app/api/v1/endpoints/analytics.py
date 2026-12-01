@@ -26,19 +26,29 @@ def get_session_analytics_chart(
     """
     session = service.get_session(session_id, tenant.tenant_id)
 
-    # Compute event distribution
+    # Compute real event distribution across all proctoring anomaly categories
     event_counts: dict[str, int] = {
-        "FACE_ABSENT": 0,
-        "MULTIPLE_FACES": 0,
         "IDENTITY_MISMATCH": 0,
-        "LOW_QUALITY": 0,
+        "MULTIPLE_FACES": 0,
+        "FACE_ABSENT": 0,
+        "GAZE_AVERSION": 0,
+        "FACE_OCCLUSION": 0,
+        "PRESENTATION_ATTACK_SUSPECTED": 0,
+        "VIDEO_FEED_INTERRUPTED": 0,
+        "LOW_IMAGE_QUALITY": 0,
     }
     for ev in session.confirmed_events:
-        name = str(ev.event_type)
+        name = ev.event_type.value if hasattr(ev.event_type, "value") else str(ev.event_type)
         event_counts[name] = event_counts.get(name, 0) + 1
 
-    # Extract quality scores
-    q = session.reference_quality
+    # Convert millisecond epoch timestamps to elapsed session seconds
+    timestamps_s: list[float] | None = None
+    if session.telemetry_timestamps_ms:
+        t0 = session.telemetry_timestamps_ms[0]
+        timestamps_s = [round((t - t0) / 1000.0, 2) for t in session.telemetry_timestamps_ms]
+
+    # Extract latest observed quality scores (falls back to baseline selfie quality)
+    q = session.latest_quality or session.reference_quality
     quality_scores = {
         "Blur Score": round(q.blur_score, 1),
         "Luminance": round(q.brightness_score, 1),
@@ -48,6 +58,9 @@ def get_session_analytics_chart(
     chart_bytes = ChartService.generate_session_analytics_chart(
         session_id=session.session_id,
         tenant_name=tenant.tenant_name,
+        similarity_history=session.similarity_history or None,
+        timestamps_s=timestamps_s,
+        risk_history=session.risk_history or None,
         event_counts=event_counts,
         quality_scores=quality_scores,
         match_threshold=tenant.profile.face_match_threshold,

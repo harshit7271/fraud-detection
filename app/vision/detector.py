@@ -75,8 +75,82 @@ class FaceDetector:
                 nms_threshold=float(self.nms_threshold),
                 top_k=int(self.top_k),
             )
+            # Sensitive secondary detector pass for detecting smaller or slightly
+            # out-of-focus background people during selfie registration & proctoring.
+            self._selfie_bg_detector = cv2.FaceDetectorYN.create(
+                model=self.model_path,
+                config="",
+                input_size=self._current_size,
+                score_threshold=0.38,
+                nms_threshold=float(self.nms_threshold),
+                top_k=int(self.top_k),
+            )
+            self._bg_current_size = (320, 320)
         except Exception as e:
             raise ModelLoadError(f"Failed to initialize cv2.FaceDetectorYN: {e}") from e
+
+    def _parse_raw_detections(
+        self,
+        raw_faces: Any,
+        img_w: int,
+        img_h: int,
+        min_confidence: float,
+        min_size: int,
+    ) -> list[FaceDetection]:
+        if raw_faces is None or len(raw_faces) == 0:
+            return []
+
+        detections: list[FaceDetection] = []
+        for raw in raw_faces:
+            confidence = float(raw[14])
+            if confidence < min_confidence:
+                continue
+
+            x = int(raw[0])
+            y = int(raw[1])
+            w = int(raw[2])
+            h = int(raw[3])
+
+            if w < min_size or h < min_size:
+                continue
+
+            clamped_x = max(0, min(x, img_w - 1))
+            clamped_y = max(0, min(y, img_h - 1))
+            clamped_w = max(1, min(w, img_w - clamped_x))
+            clamped_h = max(1, min(h, img_h - clamped_y))
+
+            bbox = BoundingBox(
+                x=clamped_x,
+                y=clamped_y,
+                width=clamped_w,
+                height=clamped_h,
+            )
+
+            landmarks = Landmarks(
+                right_eye=Point(x=float(raw[4]), y=float(raw[5])),
+                left_eye=Point(x=float(raw[6]), y=float(raw[7])),
+                nose_tip=Point(x=float(raw[8]), y=float(raw[9])),
+                right_mouth_corner=Point(x=float(raw[10]), y=float(raw[11])),
+                left_mouth_corner=Point(x=float(raw[12]), y=float(raw[13])),
+            )
+
+            detections.append(
+                FaceDetection(
+                    bbox=bbox,
+                    landmarks=landmarks,
+                    confidence=confidence,
+                    raw_face=[float(val) for val in raw],
+                )
+            )
+
+        detections.sort(key=lambda d: d.bbox.area, reverse=True)
+
+        deduped: list[FaceDetection] = []
+        for det in detections:
+            if any(det.bbox.iou(kept.bbox) > 0.30 for kept in deduped):
+                continue
+            deduped.append(det)
+        return deduped
 
     def detect(self, image: np.ndarray[Any, Any]) -> DetectionResult:
         """
@@ -105,70 +179,13 @@ class FaceDetector:
             # Execute OpenCV C++ inference
             _, raw_faces = self._detector.detect(image)
 
-        if raw_faces is None or len(raw_faces) == 0:
-            return DetectionResult(
-                faces=[],
-                count=0,
-                image_width=img_w,
-                image_height=img_h,
-            )
-
-        detections: list[FaceDetection] = []
-        for raw in raw_faces:
-            confidence = float(raw[14])
-            if confidence < self.score_threshold:
-                continue
-
-            x = int(raw[0])
-            y = int(raw[1])
-            w = int(raw[2])
-            h = int(raw[3])
-
-            # Filter small background faces
-            if w < self.min_face_size or h < self.min_face_size:
-                continue
-
-            # Clamp coordinates to image boundaries
-            clamped_x = max(0, min(x, img_w - 1))
-            clamped_y = max(0, min(y, img_h - 1))
-            clamped_w = max(1, min(w, img_w - clamped_x))
-            clamped_h = max(1, min(h, img_h - clamped_y))
-
-            bbox = BoundingBox(
-                x=clamped_x,
-                y=clamped_y,
-                width=clamped_w,
-                height=clamped_h,
-            )
-
-            # 5 Facial Landmarks (Right Eye, Left Eye, Nose Tip, Right Mouth, Left Mouth)
-            landmarks = Landmarks(
-                right_eye=Point(x=float(raw[4]), y=float(raw[5])),
-                left_eye=Point(x=float(raw[6]), y=float(raw[7])),
-                nose_tip=Point(x=float(raw[8]), y=float(raw[9])),
-                right_mouth_corner=Point(x=float(raw[10]), y=float(raw[11])),
-                left_mouth_corner=Point(x=float(raw[12]), y=float(raw[13])),
-            )
-
-            detections.append(
-                FaceDetection(
-                    bbox=bbox,
-                    landmarks=landmarks,
-                    confidence=confidence,
-                    raw_face=[float(val) for val in raw],
-                )
-            )
-
-        # Sort detections by bounding box area descending
-        detections.sort(key=lambda d: d.bbox.area, reverse=True)
-
-        # Deduplicate overlapping bounding boxes (NMS cleanup)
-        deduped: list[FaceDetection] = []
-        for det in detections:
-            if any(det.bbox.iou(kept.bbox) > 0.30 for kept in deduped):
-                continue
-            deduped.append(det)
-        detections = deduped
+        detections = self._parse_raw_detections(
+            raw_faces=raw_faces,
+            img_w=img_w,
+            img_h=img_h,
+            min_confidence=self.score_threshold,
+            min_size=self.min_face_size,
+        )
 
         return DetectionResult(
             faces=detections,
@@ -177,30 +194,60 @@ class FaceDetector:
             image_height=img_h,
         )
 
+    @staticmethod
+    def _is_plausible_background_face(face: FaceDetection) -> bool:
+        """Validates geometric sanity for smaller/background detections."""
+        aspect = face.bbox.width / max(1, face.bbox.height)
+        if not (0.45 <= aspect <= 1.75):
+            return False
+        lm = face.landmarks
+        # Eyes should lie roughly horizontally and above mouth corners
+        eye_y = (lm.right_eye.y + lm.left_eye.y) / 2.0
+        mouth_y = (lm.right_mouth_corner.y + lm.left_mouth_corner.y) / 2.0
+        return mouth_y > eye_y
+
     def detect_selfie(self, image: np.ndarray[Any, Any]) -> DetectionResult:
         """
-        Specialized face detection for candidate registration selfies.
-        Suppresses low-confidence background noise, distant poster artifacts,
-        and duplicate detections to prevent false multiple-face rejections.
+        Strict selfie detection for candidate onboarding.
+        Detects both foreground candidate and any background people (including smaller,
+        distant, or slightly out-of-focus individuals) so multi-person selfies are rejected.
         """
         result = self.detect(image)
-        if result.count <= 1:
+        if result.count == 0:
             return result
 
-        primary = result.faces[0]
-        # In a selfie, candidate's face is foregrounded.
-        # Filter secondary artifacts (e.g. background photos, textured noise, low confidence)
-        genuine_faces: list[FaceDetection] = [primary]
-        for face in result.faces[1:]:
-            if face.confidence < 0.60:
+        img_h, img_w = image.shape[:2]
+        target_size = (img_w, img_h)
+        bg_min_size = max(20, min(self.min_face_size, 22))
+
+        with self._lock:
+            if self._bg_current_size != target_size:
+                self._selfie_bg_detector.setInputSize(target_size)
+                self._bg_current_size = target_size
+            _, bg_raw = self._selfie_bg_detector.detect(image)
+
+        bg_detections = self._parse_raw_detections(
+            raw_faces=bg_raw,
+            img_w=img_w,
+            img_h=img_h,
+            min_confidence=0.40,
+            min_size=bg_min_size,
+        )
+
+        # Merge primary detections with non-overlapping sensitive background detections
+        merged_faces: list[FaceDetection] = list(result.faces)
+        for cand in bg_detections:
+            if any(cand.bbox.iou(existing.bbox) > 0.15 for existing in merged_faces):
                 continue
-            if primary.bbox.area > 4000 and face.bbox.area < 0.20 * primary.bbox.area:
+            if not self._is_plausible_background_face(cand):
                 continue
-            genuine_faces.append(face)
+            merged_faces.append(cand)
+
+        merged_faces.sort(key=lambda d: d.bbox.area, reverse=True)
 
         return DetectionResult(
-            faces=genuine_faces,
-            count=len(genuine_faces),
+            faces=merged_faces,
+            count=len(merged_faces),
             image_width=result.image_width,
             image_height=result.image_height,
         )

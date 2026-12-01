@@ -46,9 +46,9 @@ class Settings(BaseSettings):
     PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent.parent
     YUNET_MODEL_PATH: str = "models/weights/face_detection_yunet_2023mar.onnx"
     SFACE_MODEL_PATH: str = "models/weights/face_recognition_sface_2021dec.onnx"
-    CV_CONFIDENCE_THRESHOLD: float = 0.50
+    CV_CONFIDENCE_THRESHOLD: float = 0.45
     CV_NMS_THRESHOLD: float = 0.30
-    CV_MIN_FACE_SIZE: int = 40
+    CV_MIN_FACE_SIZE: int = 24
 
     # Proctoring Fallback Defaults
     DEFAULT_FACE_MATCH_THRESHOLD: float = 0.38

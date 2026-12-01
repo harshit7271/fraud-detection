@@ -224,19 +224,22 @@ async function validateSelfieWithBackend(blob) {
     brightEl.textContent = data.brightness_score !== undefined ? data.brightness_score : 'N/A';
     contrastEl.textContent = data.contrast_score !== undefined ? data.contrast_score : 'N/A';
     facesEl.textContent = data.faces_detected !== undefined ? data.faces_detected : '0';
+    facesEl.className = data.faces_detected === 1
+      ? 'font-mono font-bold text-sm text-emerald-700'
+      : 'font-mono font-bold text-sm text-rose-600';
 
     if (data.valid) {
       isSelfieValidated = true;
       badge.textContent = 'PASSED';
       badge.className = 'px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200';
-      msg.textContent = '✓ 1 unoccluded face verified with high biometric confidence. Ready for registration.';
-      showToast('Selfie quality check passed.', 'success');
+      msg.textContent = '✓ Single unoccluded candidate verified (no background people detected). Ready for registration.';
+      showToast('Selfie quality and single-person check passed.', 'success');
     } else {
       isSelfieValidated = false;
       badge.textContent = 'REJECTED';
       badge.className = 'px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200';
-      msg.textContent = `❌ ${data.error || 'Face quality standards not met. Remove hands/objects and ensure clear lighting.'}`;
-      showToast('Selfie rejected: ' + (data.error || 'Quality issues detected'), 'warning');
+      msg.textContent = `❌ ${data.error || 'Face quality standards not met. Ensure no one is in the background and look directly at the camera.'}`;
+      showToast('Selfie rejected: ' + (data.error || 'Quality or background face issues detected'), 'warning');
     }
   } catch (err) {
     isSelfieValidated = false;
@@ -256,11 +259,11 @@ function updateRegisterButtonState() {
 
   if (currentSelfieBlob && isSelfieValidated && consent) {
     registerBtn.disabled = false;
-    registerBtn.className = 'bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold py-3 px-6 rounded-xl transition shadow-lg shadow-emerald-600/25 cursor-pointer flex items-center justify-center gap-2 w-full';
+    registerBtn.className = 'bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold py-3 px-6 rounded-xl transition shadow-xs cursor-pointer flex items-center justify-center gap-2 w-full min-h-[44px]';
     registerBtn.innerHTML = `<span>✓</span><span>Complete Registration & Generate Baseline</span>`;
   } else {
     registerBtn.disabled = true;
-    registerBtn.className = 'bg-slate-800 text-slate-500 text-xs font-bold py-3 px-6 rounded-xl transition cursor-not-allowed flex items-center justify-center gap-2 w-full';
+    registerBtn.className = 'bg-zinc-100 text-zinc-400 text-xs font-bold py-3 px-6 rounded-xl transition cursor-not-allowed flex items-center justify-center gap-2 w-full min-h-[44px]';
     if (!currentSelfieBlob) {
       registerBtn.innerHTML = `<span>Snap or Upload Selfie to Proceed</span>`;
     } else if (!isSelfieValidated) {

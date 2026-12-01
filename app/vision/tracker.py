@@ -42,13 +42,14 @@ class TrackedFace:
     embedding: FaceEmbedding | None = None
     verified_identity_status: IdentityStatus | None = None
     similarity_score: float | None = None
+    last_verified_timestamp_ms: int | None = None
     frames_tracked: int = 1
     missed_frames: int = 0
 
     @property
     def is_identity_cached(self) -> bool:
-        """Returns True if this face track has already had its identity confirmed."""
-        return self.verified_identity_status is not None
+        """Returns True if this face track has a cached MATCH identity status."""
+        return self.verified_identity_status == IdentityStatus.MATCH
 
 
 class FaceTracker:

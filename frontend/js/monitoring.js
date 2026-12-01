@@ -155,10 +155,15 @@ async function initMonitoring() {
 
   // Conclude Session Button
   if (concludeBtn) {
-    concludeBtn.addEventListener('click', () => {
+    concludeBtn.addEventListener('click', async () => {
       pauseProctoring();
       camera.stop();
       if (activeSessionId) {
+        try {
+          await api.post(`/fraud/sessions/${activeSessionId}/complete`, {});
+        } catch (err) {
+          console.warn('Unable to mark session COMPLETED:', err);
+        }
         window.location.href = `/session-details?session_id=${activeSessionId}`;
       } else {
         window.location.href = '/history';
@@ -452,6 +457,25 @@ function updateDiagnosticsAndCounters(data, latencyMs) {
     livenessEl.className = 'font-mono text-xs font-semibold text-zinc-500';
   }
 
+  // Head Pose & Off-Screen Gaze Attention Status
+  const attentionEl = document.getElementById('metricAttentionStatus');
+  const headPose = frameResult.head_pose;
+  if (attentionEl) {
+    if (facesDetected === 0) {
+      attentionEl.textContent = 'NO SUBJECT';
+      attentionEl.className = 'font-mono text-xs font-semibold text-zinc-500';
+    } else if (headPose && headPose.is_looking_away) {
+      attentionEl.textContent = `${headPose.attention_status} (Yaw ${headPose.yaw_deg}°)`;
+      attentionEl.className = 'font-mono text-xs font-bold text-amber-600';
+    } else if (headPose) {
+      attentionEl.textContent = `FOCUSED (Yaw ${headPose.yaw_deg}°)`;
+      attentionEl.className = 'font-mono text-xs font-semibold text-emerald-600';
+    } else {
+      attentionEl.textContent = quality.is_occluded ? 'OCCLUDED' : 'FOCUSED';
+      attentionEl.className = 'font-mono text-xs font-semibold text-zinc-500';
+    }
+  }
+
   // Processing & Latency
   document.getElementById('metricLatencyText').textContent = `${latencyMs}ms`;
   document.getElementById('metricTimestampText').textContent = new Date(frameResult.timestamp_ms).toLocaleTimeString();
@@ -483,6 +507,18 @@ function updateDiagnosticsAndCounters(data, latencyMs) {
     activeWarnings.push('⚠️ OCCLUSION DETECTED: Hands or objects covering facial landmarks');
   }
 
+  if (headPose && headPose.is_looking_away) {
+    activeWarnings.push(`👀 GAZE AVERSION: Candidate ${headPose.attention_status.replace('_', ' ')} (possible second screen/notes)`);
+  }
+
+  if (frameResult.is_feed_frozen) {
+    activeWarnings.push('🚨 CAMERA TAMPER: Frozen or looped virtual video feed detected');
+  }
+
+  if (frameResult.liveness && frameResult.liveness.status === 'SPOOF') {
+    activeWarnings.push('🚨 SPOOF SUSPECTED: Static photo or screen replay detected');
+  }
+
   if (idMatch && idMatch.status === 'MISMATCH') {
     activeWarnings.push('🚨 IDENTITY MISMATCH: Candidate does not match registered baseline!');
   }
@@ -490,9 +526,9 @@ function updateDiagnosticsAndCounters(data, latencyMs) {
   if (activeWarnings.length > 0) {
     alertBanner.classList.remove('hidden');
     alertText.textContent = activeWarnings.join('  |  ');
-    alertBanner.className = activeWarnings.some(w => w.includes('CRITICAL') || w.includes('MISMATCH'))
-      ? 'p-3 rounded-xl bg-rose-950/90 border border-rose-500 text-rose-200 text-xs font-mono font-bold flex items-center justify-between shadow-2xl animate-pulse'
-      : 'p-3 rounded-xl bg-amber-950/90 border border-amber-500 text-amber-200 text-xs font-mono font-bold flex items-center justify-between shadow-2xl';
+    alertBanner.className = activeWarnings.some(w => w.includes('CRITICAL') || w.includes('MISMATCH') || w.includes('TAMPER') || w.includes('SPOOF'))
+      ? 'p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-mono font-bold flex items-center justify-between shadow-xs animate-pulse'
+      : 'p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 text-xs font-mono font-bold flex items-center justify-between shadow-xs';
   } else {
     alertBanner.classList.add('hidden');
   }

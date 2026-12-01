@@ -17,6 +17,7 @@ DEFAULT_EVENT_WEIGHTS: dict[FraudEventType, float] = {
     FraudEventType.FACE_ABSENT: 20.0,
     FraudEventType.PRESENTATION_ATTACK_SUSPECTED: 60.0,
     FraudEventType.FACE_OCCLUSION: 15.0,
+    FraudEventType.GAZE_AVERSION: 15.0,
     FraudEventType.VIDEO_FEED_INTERRUPTED: 20.0,
     FraudEventType.NO_FACE_DETECTED: 10.0,
     FraudEventType.LOW_IMAGE_QUALITY: 0.0,  # Image quality deficiencies do not directly trigger fraud score
