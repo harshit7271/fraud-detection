@@ -19,6 +19,7 @@ let monitorIntervalId = null;
 let mismatchCounter = 0;
 let absenceCounter = 0;
 let multiFaceCounter = 0;
+let gazeCounter = 0;
 let occlusionCounter = 0;
 let totalFramesProcessed = 0;
 let fpsFramesCount = 0;
@@ -341,8 +342,13 @@ function renderAnalysisHUD(data, sourceW, sourceH) {
       let label = 'VERIFIED MATCH';
 
       if (frameResult.quality && frameResult.quality.is_occluded) {
-        color = '#f59e0b';
-        label = 'OCCLUSION DETECTED';
+        if (frameResult.head_pose && frameResult.head_pose.is_looking_away) {
+          color = '#f59e0b';
+          label = frameResult.head_pose.attention_status.replace('_', ' ');
+        } else {
+          color = '#f59e0b';
+          label = 'OCCLUSION DETECTED';
+        }
       } else if (!frameResult.quality.is_acceptable) {
         color = '#f59e0b';
         label = 'POOR QUALITY';
@@ -352,6 +358,9 @@ function renderAnalysisHUD(data, sourceW, sourceH) {
       } else if (idMatch.status === 'UNCERTAIN') {
         color = '#f59e0b';
         label = 'UNCERTAIN IDENTITY';
+      } else if (frameResult.head_pose && frameResult.head_pose.is_looking_away) {
+        color = '#f59e0b';
+        label = frameResult.head_pose.attention_status.replace('_', ' ');
       }
 
       const x = bbox.x * sx;
@@ -485,11 +494,14 @@ function updateDiagnosticsAndCounters(data, latencyMs) {
   // 2. Incremental Violations Counter Cards
   if (facesDetected === 0) absenceCounter++;
   if (facesDetected > 1) multiFaceCounter++;
-  if (quality.is_occluded) occlusionCounter++;
+  if (headPose && headPose.is_looking_away) gazeCounter++;
+  if (quality.is_occluded && !(headPose && headPose.is_looking_away)) occlusionCounter++;
 
   document.getElementById('counterMismatchVal').textContent = mismatchCounter;
   document.getElementById('counterAbsenceVal').textContent = absenceCounter;
   document.getElementById('counterMultiFaceVal').textContent = multiFaceCounter;
+  const gazeCounterEl = document.getElementById('counterGazeVal');
+  if (gazeCounterEl) gazeCounterEl.textContent = gazeCounter;
   document.getElementById('counterOcclusionVal').textContent = occlusionCounter;
 
   // 3. High-Visibility Animated Warning Banner
@@ -537,7 +549,7 @@ function updateDiagnosticsAndCounters(data, latencyMs) {
   if (data.current_risk) {
     const r = data.current_risk;
     const score = r.risk_score || 0;
-    document.getElementById('riskScoreNumber').textContent = score.toFixed(1);
+    document.getElementById('riskScoreNumber').textContent = `${score.toFixed(1)}%`;
     document.getElementById('riskScoreBar').style.width = `${Math.min(100, score)}%`;
 
     const levelBadge = document.getElementById('riskLevelBadge');

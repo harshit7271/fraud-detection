@@ -298,3 +298,36 @@ def test_frozen_feed_tampering_debouncing(acceptable_quality: ImageQualityAssess
     events = engine.process_observation(5800, face, acceptable_quality, is_feed_frozen=True, frame_diff_score=0.01)
     assert len(events) == 1
     assert events[0].event_type == FraudEventType.VIDEO_FEED_INTERRUPTED
+
+
+@pytest.mark.unit
+def test_extreme_head_turn_still_emits_gaze_aversion() -> None:
+    turned_quality = ImageQualityAssessment(
+        blur_score=140.0,
+        is_blurry=False,
+        brightness_score=120.0,
+        is_underexposed=False,
+        is_overexposed=False,
+        contrast_score=45.0,
+        is_low_contrast=False,
+        face_size_ratio=0.08,
+        is_face_too_small=False,
+        is_occluded=True,
+        is_acceptable=False,
+        quality_issues=["Facial landmarks show extreme head turn or profile angle"],
+    )
+    away_pose = HeadPoseResult(
+        yaw_deg=-48.0,
+        pitch_deg=0.0,
+        roll_deg=0.0,
+        attention_status=AttentionStatus.LOOKING_LEFT,
+        is_looking_away=True,
+        deviation_score=1.0,
+    )
+    engine = TemporalEventEngine(session_id="sess_123", tenant_id="tenant_abc", gaze_aversion_debounce_ms=1500)
+    face = [make_tracked_face(1)]
+
+    engine.process_observation(1000, face, turned_quality, head_pose=away_pose)
+    events = engine.process_observation(2600, face, turned_quality, head_pose=away_pose)
+    assert any(e.event_type == FraudEventType.GAZE_AVERSION for e in events)
+    assert not any(e.event_type == FraudEventType.FACE_OCCLUSION for e in events)

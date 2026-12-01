@@ -17,7 +17,7 @@ DEFAULT_EVENT_WEIGHTS: dict[FraudEventType, float] = {
     FraudEventType.FACE_ABSENT: 20.0,
     FraudEventType.PRESENTATION_ATTACK_SUSPECTED: 60.0,
     FraudEventType.FACE_OCCLUSION: 15.0,
-    FraudEventType.GAZE_AVERSION: 15.0,
+    FraudEventType.GAZE_AVERSION: 25.0,
     FraudEventType.VIDEO_FEED_INTERRUPTED: 20.0,
     FraudEventType.NO_FACE_DETECTED: 10.0,
     FraudEventType.LOW_IMAGE_QUALITY: 0.0,  # Image quality deficiencies do not directly trigger fraud score
@@ -72,10 +72,24 @@ class RiskScoringEngine:
             # First event contributes 100% of weight, subsequent events add 50%
             effective_contribution = base_weight + (count - 1) * (base_weight * 0.5)
             raw_score += effective_contribution
-            explanations.append(
-                f"{event_type.value}: {count} event(s) contributed {effective_contribution:.1f} points "
-                f"(base weight: {base_weight:.1f})"
-            )
+            if event_type == FraudEventType.GAZE_AVERSION:
+                dirs = sorted(
+                    {
+                        str(e.evidence_metadata.get("attention_status", "")).replace("LOOKING_", "")
+                        for e in events
+                        if e.event_type == FraudEventType.GAZE_AVERSION and e.evidence_metadata.get("attention_status")
+                    }
+                )
+                dir_summary = f" (directions: {', '.join(dirs)} — possible off-screen cheating/second device)" if dirs else ""
+                explanations.append(
+                    f"GAZE_AVERSION: {count} event(s) contributed {effective_contribution:.1f}% risk"
+                    f"{dir_summary} (base weight: {base_weight:.1f}%)"
+                )
+            else:
+                explanations.append(
+                    f"{event_type.value}: {count} event(s) contributed {effective_contribution:.1f}% risk "
+                    f"(base weight: {base_weight:.1f}%)"
+                )
 
         # Bounded between 0.0 and 100.0
         normalized_score = min(100.0, max(0.0, raw_score))

@@ -125,8 +125,8 @@
                     </div>
 
                     <div class="flex items-baseline gap-2">
-                        <span id="detailRiskScore" class="text-5xl font-extrabold text-zinc-950 font-mono tracking-tight">0.0</span>
-                        <span class="text-xs text-zinc-400 font-mono">/ 100.0</span>
+                        <span id="detailRiskScore" class="text-5xl font-extrabold text-zinc-950 font-mono tracking-tight">0.0%</span>
+                        <span class="text-xs text-zinc-400 font-mono">Fraud Risk Percentage (0–100%)</span>
                     </div>
 
                     <div class="space-y-1.5">
@@ -134,6 +134,14 @@
                         <div id="detailRecommendation" class="p-3 rounded-xl bg-zinc-50 border border-zinc-200 text-xs font-bold font-mono text-zinc-900">
                             NO ACTION REQUIRED (CLEARED)
                         </div>
+                    </div>
+
+                    <!-- Fraud & Cheating Behavioral Analysis Breakdown -->
+                    <div id="detailCheatingAnalysisBox" class="p-3 rounded-xl bg-zinc-50 border border-zinc-200 space-y-1.5 text-xs">
+                        <span class="text-[10px] font-bold uppercase tracking-wider text-zinc-500 font-mono">Cheating &amp; Gaze Risk Analysis</span>
+                        <ul id="detailScoringExplanation" class="space-y-1 text-[11px] font-mono text-zinc-700 list-disc pl-4">
+                            <li>No suspicious deviations recorded yet.</li>
+                        </ul>
                     </div>
 
                     <!-- Risk Breakdown Summary -->
@@ -223,6 +231,6 @@
     </div>
 
     <!-- ES6 Module Script -->
-    <script type="module" src="/static/js/session-details.js?v=4.0.0"></script>
+    <script type="module" src="/static/js/session-details.js?v=5.0.0"></script>
 </body>
 </html>

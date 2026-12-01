@@ -9,7 +9,7 @@ class EventWeights:
     multiple_faces: float = 35.0
     identity_mismatch: float = 40.0
     suspicious_liveness: float = 30.0
-    gaze_aversion: float = 15.0
+    gaze_aversion: float = 25.0
     face_occlusion: float = 15.0
     video_feed_interrupted: float = 20.0
 

@@ -21,7 +21,7 @@ class TemporalEventEngine:
         multiple_faces_debounce_ms: int = 2000,
         face_absent_debounce_ms: int = 3000,
         identity_mismatch_debounce_ms: int = 1500,
-        gaze_aversion_debounce_ms: int = 3500,
+        gaze_aversion_debounce_ms: int = 1500,
         face_occlusion_debounce_ms: int = 2000,
         feed_frozen_debounce_ms: int = 4500,
         cooldown_ms: int = 5000,
@@ -53,6 +53,43 @@ class TemporalEventEngine:
         if last_time is None:
             return False
         return (current_time_ms - last_time) < self.cooldown_ms
+
+    def _evaluate_gaze_aversion(
+        self,
+        timestamp_ms: int,
+        head_pose: HeadPoseResult | None,
+        confirmed_events: list[FraudEvent],
+    ) -> None:
+        if head_pose is not None and head_pose.is_looking_away:
+            if self._gaze_away_start_ms is None:
+                self._gaze_away_start_ms = timestamp_ms
+
+            gaze_duration = timestamp_ms - self._gaze_away_start_ms
+            if gaze_duration >= self.gaze_aversion_debounce_ms and not self._is_cooling_down(
+                FraudEventType.GAZE_AVERSION, timestamp_ms
+            ):
+                direction = head_pose.attention_status.value.replace("LOOKING_", "").lower()
+                confirmed_events.append(
+                    FraudEvent(
+                        session_id=self.session_id,
+                        tenant_id=self.tenant_id,
+                        event_type=FraudEventType.GAZE_AVERSION,
+                        timestamp_ms=timestamp_ms,
+                        duration_ms=gaze_duration,
+                        confidence=min(0.99, 0.75 + head_pose.deviation_score * 0.24),
+                        severity=FraudSeverity.MEDIUM,
+                        evidence_metadata={
+                            "attention_status": head_pose.attention_status.value,
+                            "yaw_deg": head_pose.yaw_deg,
+                            "pitch_deg": head_pose.pitch_deg,
+                            "duration_ms": gaze_duration,
+                            "note": f"Candidate looking {direction} (possible cheating/off-screen reference)",
+                        },
+                    )
+                )
+                self._last_emitted_ms[FraudEventType.GAZE_AVERSION] = timestamp_ms
+        else:
+            self._gaze_away_start_ms = None
 
     def _evaluate_frozen_feed(
         self,
@@ -141,6 +178,14 @@ class TemporalEventEngine:
                 self._last_emitted_ms[FraudEventType.LOW_IMAGE_QUALITY] = timestamp_ms
 
             if quality.is_occluded and face_count == 1:
+                # Extreme head turns (looking far left/right/up/down) must trigger GAZE_AVERSION
+                # rather than suppressing off-screen gaze tracking.
+                if head_pose is not None and head_pose.is_looking_away:
+                    self._occlusion_start_ms = None
+                    self._evaluate_gaze_aversion(timestamp_ms, head_pose, confirmed_events)
+                    self._mismatch_start_ms = None
+                    return confirmed_events
+
                 if self._occlusion_start_ms is None:
                     self._occlusion_start_ms = timestamp_ms
                 occ_duration = timestamp_ms - self._occlusion_start_ms
@@ -166,9 +211,12 @@ class TemporalEventEngine:
                 self._occlusion_start_ms = None
 
             # Section 5.D: Poor image quality must not become an identity fraud event
-            # Suppress identity mismatch and gaze aversion accumulation during poor quality frames
+            # Suppress identity mismatch accumulation during poor quality frames
             self._mismatch_start_ms = None
-            self._gaze_away_start_ms = None
+            if face_count == 1 and head_pose is not None and head_pose.is_looking_away:
+                self._evaluate_gaze_aversion(timestamp_ms, head_pose, confirmed_events)
+            else:
+                self._gaze_away_start_ms = None
             if face_count == 1:
                 return confirmed_events
         else:
@@ -266,31 +314,8 @@ class TemporalEventEngine:
                 self._mismatch_start_ms = None
 
         # 5. Evaluate Sustained Off-Screen Gaze / Head Pose Aversion (AI Interview Copilot Check)
-        if face_count == 1 and head_pose is not None and head_pose.is_looking_away:
-            if self._gaze_away_start_ms is None:
-                self._gaze_away_start_ms = timestamp_ms
-
-            gaze_duration = timestamp_ms - self._gaze_away_start_ms
-            if gaze_duration >= self.gaze_aversion_debounce_ms:
-                if not self._is_cooling_down(FraudEventType.GAZE_AVERSION, timestamp_ms):
-                    confirmed_events.append(
-                        FraudEvent(
-                            session_id=self.session_id,
-                            tenant_id=self.tenant_id,
-                            event_type=FraudEventType.GAZE_AVERSION,
-                            timestamp_ms=timestamp_ms,
-                            duration_ms=gaze_duration,
-                            confidence=min(0.99, 0.70 + head_pose.deviation_score * 0.29),
-                            severity=FraudSeverity.MEDIUM,
-                            evidence_metadata={
-                                "attention_status": head_pose.attention_status.value,
-                                "yaw_deg": head_pose.yaw_deg,
-                                "pitch_deg": head_pose.pitch_deg,
-                                "duration_ms": gaze_duration,
-                            },
-                        )
-                    )
-                    self._last_emitted_ms[FraudEventType.GAZE_AVERSION] = timestamp_ms
+        if face_count == 1:
+            self._evaluate_gaze_aversion(timestamp_ms, head_pose, confirmed_events)
         else:
             self._gaze_away_start_ms = None
 

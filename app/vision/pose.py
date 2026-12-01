@@ -31,14 +31,15 @@ class HeadPoseResult(BaseModel):
 class HeadPoseEstimator:
     """
     Lightweight 5-landmark geometric head pose and off-screen gaze estimator
-    tailored for AI interview proctoring (detects reading second screens/phones/notes).
+    tailored for AI interview proctoring (detects looking left/right/up/down
+    at second screens, phones, or notes).
     """
 
     def __init__(
         self,
-        max_yaw_deg: float = 22.0,
-        max_pitch_up_deg: float = 20.0,
-        max_pitch_down_deg: float = 18.0,
+        max_yaw_deg: float = 17.0,
+        max_pitch_up_deg: float = 16.0,
+        max_pitch_down_deg: float = 15.0,
     ) -> None:
         self.max_yaw_deg = max_yaw_deg
         self.max_pitch_up_deg = max_pitch_up_deg

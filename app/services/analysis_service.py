@@ -110,7 +110,7 @@ class AnalysisService:
             CV_INFERENCE_DURATION_SECONDS.labels(stage="quality").observe(time.perf_counter() - t_qty0)
 
             head_pose: HeadPoseResult | None = None
-            if primary_face is not None and not quality.is_occluded:
+            if primary_face is not None:
                 head_pose = self.pose_estimator.estimate(primary_face)
 
             # 5. Identity Verification

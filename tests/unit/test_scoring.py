@@ -104,3 +104,23 @@ def test_custom_tenant_policy() -> None:
     assert assessment.risk_score == 75.0
     assert assessment.risk_level == RiskLevel.CRITICAL
     assert assessment.recommendation == Recommendation.ESCALATE
+
+
+@pytest.mark.unit
+def test_scoring_gaze_aversion_marks_possible_fraud() -> None:
+    engine = RiskScoringEngine()
+    ev = FraudEvent(
+        session_id="sess_123",
+        tenant_id="tenant_abc",
+        event_type=FraudEventType.GAZE_AVERSION,
+        timestamp_ms=2500,
+        duration_ms=1600,
+        confidence=0.92,
+        severity=FraudSeverity.MEDIUM,
+        evidence_metadata={"attention_status": "LOOKING_RIGHT", "yaw_deg": 28.0},
+    )
+    assessment = engine.calculate_risk([ev])
+    assert assessment.risk_score == 25.0
+    assert assessment.risk_level == RiskLevel.MEDIUM
+    assert assessment.fraud_status == FraudStatus.SUSPICIOUS
+    assert any("RIGHT" in line for line in assessment.scoring_explanation)

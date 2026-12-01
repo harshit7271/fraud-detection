@@ -106,13 +106,14 @@ async function loadSessionAnalysis(sessionId) {
     const risk = (report && report.risk_assessment) || {};
     const score = typeof risk.risk_score === 'number' ? risk.risk_score : 0.0;
     const level = risk.risk_level || 'LOW';
+    const fraudStatus = risk.fraud_status || 'CLEARED';
 
-    setElText('detailRiskScore', score.toFixed(1));
+    setElText('detailRiskScore', `${score.toFixed(1)}%`);
 
     // Risk badge styling
     const riskBadge = document.getElementById('detailRiskBadge');
     if (riskBadge) {
-      riskBadge.textContent = level;
+      riskBadge.textContent = `${level} (${fraudStatus.replace('_', ' ')})`;
       if (level === 'CRITICAL' || level === 'HIGH') {
         riskBadge.className = 'px-2.5 py-0.5 rounded-full text-xs font-bold font-mono bg-rose-50 text-rose-700 border border-rose-200';
       } else if (level === 'MEDIUM') {
@@ -122,19 +123,54 @@ async function loadSessionAnalysis(sessionId) {
       }
     }
 
+    // Confirmed Events
+    allConfirmedEvents = (report && report.confirmed_events) || [];
+    const gazeEvents = allConfirmedEvents.filter(e => e.event_type === 'GAZE_AVERSION');
+    const gazeDirs = [...new Set(
+      gazeEvents
+        .map(e => (e.evidence_metadata && e.evidence_metadata.attention_status) || '')
+        .filter(Boolean)
+        .map(d => d.replace('LOOKING_', ''))
+    )];
+
     // Recommendation text
     let recText = 'NO ACTION REQUIRED (CLEARED)';
     if (level === 'CRITICAL') {
-      recText = 'CRITICAL FRAUD RISK — AUDITOR REVIEW MANDATORY';
+      recText = `CRITICAL FRAUD RISK (${score.toFixed(1)}%) — AUDITOR REVIEW MANDATORY`;
     } else if (level === 'HIGH') {
-      recText = 'HIGH RISK DETECTED — RE-AUTHENTICATION REQUIRED';
-    } else if (level === 'MEDIUM') {
-      recText = 'MODERATE SUSPICION — AUDITOR RE-EVALUATION ADVISED';
+      recText = `HIGH CHEATING RISK (${score.toFixed(1)}%) — RE-AUTHENTICATION & AUDIT REQUIRED`;
+    } else if (level === 'MEDIUM' || gazeEvents.length > 0) {
+      const dirSuffix = gazeDirs.length > 0 ? ` — Looked ${gazeDirs.join('/')}` : '';
+      recText = `POSSIBLE FRAUD / SUSPICIOUS (${score.toFixed(1)}%${dirSuffix}) — AUDITOR REVIEW ADVISED`;
     }
     setElText('detailRecommendation', recText);
 
-    // Confirmed Events
-    allConfirmedEvents = (report && report.confirmed_events) || [];
+    // Detailed Cheating & Gaze Analysis Breakdown
+    const expList = document.getElementById('detailScoringExplanation');
+    const analysisBox = document.getElementById('detailCheatingAnalysisBox');
+    if (expList) {
+      const explanations = Array.isArray(risk.scoring_explanation) ? [...risk.scoring_explanation] : [];
+      if (gazeEvents.length > 0) {
+        const dirLabel = gazeDirs.length > 0 ? gazeDirs.join(', ') : 'OFF-SCREEN';
+        explanations.unshift(
+          `Possible cheating behavior detected: Candidate looked ${dirLabel} (${gazeEvents.length} sustained off-screen gaze event${gazeEvents.length === 1 ? '' : 's'}) — review for secondary screen, phone, or notes.`
+        );
+      }
+      if (explanations.length === 0) {
+        expList.innerHTML = '<li>No suspicious deviations recorded in this session (0.0% risk).</li>';
+      } else {
+        expList.innerHTML = explanations.map(item => `<li>${item}</li>`).join('');
+      }
+    }
+    if (analysisBox) {
+      if (level === 'CRITICAL' || level === 'HIGH') {
+        analysisBox.className = 'p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5 text-xs';
+      } else if (level === 'MEDIUM' || gazeEvents.length > 0) {
+        analysisBox.className = 'p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5 text-xs';
+      } else {
+        analysisBox.className = 'p-3 rounded-xl bg-zinc-50 border border-zinc-200 space-y-1.5 text-xs';
+      }
+    }
 
     // Counters
     setElText('detailTotalEvents', allConfirmedEvents.length);

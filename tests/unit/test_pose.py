@@ -52,3 +52,11 @@ def test_pose_looking_down_at_phone_or_notes() -> None:
     pose_down = estimator.estimate(_make_face(nose_tip=(320.0, 278.0)))
     assert pose_down.is_looking_away is True
     assert pose_down.attention_status == AttentionStatus.LOOKING_DOWN
+
+
+@pytest.mark.unit
+def test_pose_looking_up() -> None:
+    estimator = HeadPoseEstimator()
+    pose_up = estimator.estimate(_make_face(nose_tip=(320.0, 222.0)))
+    assert pose_up.is_looking_away is True
+    assert pose_up.attention_status == AttentionStatus.LOOKING_UP
